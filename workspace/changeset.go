@@ -1,8 +1,10 @@
 package workspace
 
 import (
+	"encoding/json"
 	"errors"
 	"sort"
+	"unicode/utf8"
 )
 
 // Changeset is what a session's copy holds at one checkpoint that differs
@@ -28,10 +30,46 @@ type Changeset struct {
 
 // FileChange is one file of a Changeset. Base nil: the base did not hold it;
 // Now nil: the checkpoint does not.
+//
+// Path is the name's own bytes, which on Linux need not be UTF-8. A changeset
+// reaches the folder side as JSON, and encoding/json writes U+FFFD for each
+// byte that is not, so such a name would be read back as another one: an add
+// written under it, an edit refused as a conflict, a delete that does nothing
+// (#99, seen on 6f5e7e4). Such a path is also written as path_raw, its bytes,
+// and a reader takes path_raw over path. A UTF-8 name is written as before,
+// and a changeset written before path_raw reads as it did.
 type FileChange struct {
-	Path string `json:"path"`
-	Base *File  `json:"base,omitempty"`
-	Now  *File  `json:"now,omitempty"`
+	Path string
+	Base *File
+	Now  *File
+}
+
+// fileChangeJSON is FileChange as it is written.
+type fileChangeJSON struct {
+	Path    string `json:"path"`
+	PathRaw []byte `json:"path_raw,omitempty"`
+	Base    *File  `json:"base,omitempty"`
+	Now     *File  `json:"now,omitempty"`
+}
+
+func (f FileChange) MarshalJSON() ([]byte, error) {
+	j := fileChangeJSON{Path: f.Path, Base: f.Base, Now: f.Now}
+	if !utf8.ValidString(f.Path) {
+		j.PathRaw = []byte(f.Path)
+	}
+	return json.Marshal(j)
+}
+
+func (f *FileChange) UnmarshalJSON(b []byte) error {
+	var j fileChangeJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		return err
+	}
+	*f = FileChange{Path: j.Path, Base: j.Base, Now: j.Now}
+	if j.PathRaw != nil {
+		f.Path = string(j.PathRaw)
+	}
+	return nil
 }
 
 // Step is one file an apply changes: the folder must hold From (nil: no file
